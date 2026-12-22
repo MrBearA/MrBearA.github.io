@@ -255,7 +255,9 @@ function onVoice(from, d) {
   heard.push(data);
   const pcm = decode(data);
   setLevel(loudness(pcm));
-  if (!quiet && !recording && !playing) sound.live(pcm);
+  if (quiet || recording || playing) return;
+  if (!sound.ready) { sound.wake().catch(() => {}); if (toast?.id !== 'tap') say('Your sound is paused. Tap here to hear.', { label: 'Turn on', run: () => { sound.wake().catch(() => {}); drawSheet(); } }, 20_000, 'tap'); }
+  sound.live(pcm);
 }
 
 async function endOfTalk(from) {
@@ -277,6 +279,7 @@ async function endOfTalk(from) {
 function onFrame(pcm) {
   setLevel(loudness(pcm));
   const data = encode(pcm);
+  if (testing) { testing.push(data); testLevel(loudness(pcm)); return; }
   if (recording) {
     recording.chunks.push(data);
     if (performance.now() - recording.began >= MAX_VOICEMAIL) stopRecording();
@@ -299,6 +302,37 @@ function press() {
     case 'alert': alert = null; draw(); break;
   }
 }
+
+sound.onStuck = () => say('Your microphone was stuck, so it was restarted. Say that again.');
+sound.onChange = () => { if (sound.ready && toast?.id === 'tap') { toast = null; drawSheet(); } };
+
+// ---------- sound check ----------
+let checking = null; // { step, heard, played }
+async function soundCheck() {
+  if (mode() !== 'idle' || noMic()) return;
+  await sound.wake().catch(() => {});
+  const chunks = (testing = []);
+  let loudest = 0;
+  checking = { step: 'Say something for 3 seconds…' };
+  testLevel = (l) => { loudest = Math.max(loudest, l); };
+  drawSheet();
+  sound.record(true);
+  await new Promise((r) => setTimeout(r, 3200));
+  sound.record(false);
+  testing = null;
+  setLevel(0);
+  const facts = `Sound ${sound.ctx.state}, ${Math.round(sound.ctx.sampleRate / 1000)} kHz. Mic pieces ${chunks.length}, loudest ${Math.round(loudest * 100)}%.`;
+  if (!chunks.length) checking = { step: 'No sound came from the microphone.', facts };
+  else {
+    checking = { step: 'Playing it back. Do you hear yourself?', facts };
+    // Goes the same way a friend's voice does.
+    sound.liveClear();
+    chunks.forEach((c) => sound.live(decode(c)));
+    sound.liveEnd();
+  }
+  drawSheet();
+}
+let testing = null, testLevel = () => {};
 
 // ---------- voicemail ----------
 function record(to) {
@@ -416,8 +450,8 @@ function siren() {
   setTimeout(siren, 1200);
 }
 const buzz = (p) => navigator.vibrate?.(p);
-function say(text, action = null, ms = 3200) {
-  toast = { text, action };
+function say(text, action = null, ms = 3200, id = null) {
+  toast = { text, action, id };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast = null; drawSheet(); }, ms);
   drawSheet();
@@ -550,7 +584,7 @@ function drawNote() {
   h('button.big', { onclick: () => { note = null; draw(); } }, `Back to ${channel().name}`)];
 }
 
-function open(s) { sheet = s; sure = false; draw(); }
+function open(s) { sheet = s; sure = false; checking = null; draw(); }
 let sure = false;
 function drawSheet() {
   const box = $('sheet'), focus = document.activeElement?.id, typed = $('newname')?.value;
@@ -600,6 +634,8 @@ function sheetBody() {
           h('button.x', { 'aria-label': `Delete voicemail from ${v.name}`, onclick: async () => { if (on) sound.stopClip(); await remove('inbox', v.id); await loadInbox(); draw(); } }, icon('x', 20))); })]];
     case 'settings': return ['Settings', [
       h('button.switch', { id: 'quiet', role: 'switch', 'aria-checked': String(quiet), onclick: () => { quiet = !quiet; if (quiet) sound.liveClear(); save(); draw(); } }, h('span', {}, 'Quiet mode', h('small', {}, 'No sound. Live talk is saved as voicemail. Emergencies still sound.')), h('i')),
+      h('button.line2', { id: 'check', onclick: soundCheck }, 'Check my sound'),
+      checking && h('p', { role: 'status', id: 'checked' }, h('strong', {}, checking.step), checking.facts && h('span', { style: 'display:block;color:#4A4C55' }, checking.facts)),
       !installed && h('button.line2', { onclick: () => open('install') }, 'Put it on my Home Screen'),
       h('p', {}, `You’re ${me.name}. Keep this page open and the screen on while you talk.`),
       h('button.line2.red', { onclick: () => { if (sure) leave(); else { sure = true; drawSheet(); } } }, sure ? `Tap again to leave ${channel().name}` : `Leave ${channel().name}`)]];

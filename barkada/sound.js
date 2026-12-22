@@ -1,6 +1,8 @@
 import { decode } from './codec.js';
 
 export class Sound {
+  frames = 0;
+
   async start(onFrame) {
     // Must begin inside a tap, or iPhones keep it silent.
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -13,10 +15,15 @@ export class Sound {
     this.volume = this.ctx.createGain();
     this.speaker.connect(this.volume).connect(this.ctx.destination);
     this.mic = new AudioWorkletNode(this.ctx, 'mic');
-    this.mic.port.onmessage = (e) => onFrame(e.data);
+    this.mic.port.onmessage = (e) => { this.frames++; onFrame(e.data); };
     this.mic.connect(this.ctx.destination); // it only ever outputs silence
     if (this.stream) this.listen();
+    // iPhones pause sound while the microphone question is showing, and may not start it again.
+    this.ctx.onstatechange = () => { if (!this.ready) this.wake().catch(() => {}); this.onChange?.(); };
+    await this.wake();
   }
+
+  get ready() { return this.ctx?.state === 'running'; }
 
   listen() {
     this.source?.disconnect();
@@ -27,17 +34,33 @@ export class Sound {
 
   async wake() {
     if (!this.ctx) return;
-    if (this.ctx.state !== 'running') await this.ctx.resume().catch(() => {});
+    if (!this.ready) await Promise.race([this.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))]);
     if (this.stream?.getAudioTracks()[0].readyState === 'ended') {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      this.listen();
+      await this.reopen();
     }
+  }
+
+  async reopen() {
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.listen();
   }
 
   record(on) {
     if (!this.stream) return;
     this.stream.getAudioTracks()[0].enabled = on;
     this.mic.port.postMessage(on);
+    this.recording = on;
+    clearTimeout(this.check);
+    if (!on) return;
+    const before = this.frames;
+    this.check = setTimeout(async () => { // nothing came out of the microphone: open it again
+      if (!this.recording || this.frames > before) return;
+      await this.wake().catch(() => {});
+      await this.reopen().catch(() => {});
+      if (this.recording) { this.stream.getAudioTracks()[0].enabled = true; this.mic.port.postMessage(true); }
+      this.onStuck?.();
+    }, 1200);
   }
 
   live(pcm) { this.speaker?.port.postMessage(pcm); }
