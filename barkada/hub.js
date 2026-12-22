@@ -1,11 +1,12 @@
-// Decides whose turn it is and passes messages along. Runs on one friend's
-// phone per channel. No network or screen code here, so it can be tested alone.
+// Decides whose turn it is and passes messages along. The server runs one of
+// these per channel. No network code here, so it can be tested alone.
 export const MAX_TALK = 60_000, TURN_TIME = 5_000, SILENT = 5_000;
 
 export class Hub {
-  constructor(now = () => Date.now()) {
+  constructor(now = () => Date.now(), keep = null) {
     this.now = now;
-    this.members = new Map(); // id -> { info, send }
+    this.keep = keep;         // saves voicemail until it is delivered
+    this.members = new Map(); // id -> { info, send, skip }
     this.floor = null;        // { id, since, last }
     this.turn = null;         // { id, until }
     this.queue = [];
@@ -14,7 +15,7 @@ export class Hub {
   join(id, info, send) {
     const old = this.members.get(id);
     if (old && old.send !== send) old.send({ k: 'dup' });
-    this.members.set(id, { info, send });
+    this.members.set(id, { info, send, skip: new Set() });
     this.publish();
   }
 
@@ -52,10 +53,13 @@ export class Hub {
       case 'audio':
         if (this.floor?.id !== id) break;
         this.floor.last = this.now();
-        this.relay(id, { k: 'audio', d: m.d }, m.x);
+        this.relay(id, { k: 'audio', d: m.d }, true);
+        break;
+      case 'skip': // people this friend blocked
+        this.members.get(id).skip = new Set((Array.isArray(m.ids) ? m.ids : []).slice(0, 200));
         break;
       case 'sig':
-        this.relay(id, { k: 'sig', t: m.t }, m.x);
+        this.relay(id, { k: 'sig', t: String(m.t || '').slice(0, 40) }, true);
         break;
       case 'sos': // an emergency cuts in on anyone
         this.floor = this.turn = null;
@@ -63,22 +67,20 @@ export class Hub {
         this.relay(id, { k: 'sos' });
         this.publish();
         break;
-      case 'vm': { // hand it over if they are here, or let everyone carry it
-        const to = this.members.get(m.to);
-        if (to) to.send({ ...m, via: id });
-        else this.relay(id, m);
+      case 'vm': // hand it over if they are here, and keep it until they say they have it
+        this.keep?.(m);
+        this.members.get(id).send({ k: 'got', id: m.id });
+        this.members.get(m.to)?.send(m);
         break;
-      }
       case 'ack':
-      case 'got':
-        this.relay(id, m);
+        this.relay(id, { k: 'ack', id: m.id });
         break;
     }
   }
 
-  relay(from, m, skip) {
-    const skipped = new Set(Array.isArray(skip) ? skip : []);
-    for (const [id, member] of this.members) if (id !== from && !skipped.has(id)) member.send({ ...m, by: from });
+  relay(from, m, mindBlocks = false) {
+    const skip = this.members.get(from)?.skip;
+    for (const [id, member] of this.members) if (id !== from && !(mindBlocks && (skip?.has(id) || member.skip.has(from)))) member.send({ ...m, by: from });
   }
 
   next() {

@@ -50,13 +50,14 @@ const channel = () => channels.find((c) => c.code === current) || channels[0];
 
 // An invite link looks like  .../#c=CODE&n=Barkada
 let invited = null;
-function readInvite() {
-  const p = new URLSearchParams(location.hash.slice(1)), c = p.get('c');
+function readInvite(hash = location.hash) {
+  const p = new URLSearchParams(hash.replace(/^(#|%23)/, '')), c = p.get('c');
   if (c && /^[a-z0-9]{12,40}$/.test(c)) invited = { code: c, name: (p.get('n') || 'Barkada').trim().slice(0, 20) || 'Barkada', friends: [] };
   if (invited) settings.set('pending', invited); // still there if they install before tapping Start
   else if (!channels.length) invited = settings.get('pending', null);
 }
-const inviteLink = () => `${location.origin}${location.pathname}${location.search}#c=${channel().code}&n=${encodeURIComponent(channel().name)}`;
+const page = () => (window.BarkadaApp ? 'https://mrbeara.github.io/barkada/' : `${location.origin}${location.pathname}${location.search}`);
+const inviteLink = () => `${page()}#c=${channel().code}&n=${encodeURIComponent(channel().name)}`;
 const known = () => invited && channels.some((c) => c.code === invited.code);
 function acceptInvite() {
   if (!invited) return;
@@ -68,12 +69,28 @@ function acceptInvite() {
 // ---------- Home Screen ----------
 const agent = navigator.userAgent;
 const iPhone = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
-const insideApp = /FBAN|FBAV|Messenger|Instagram|Line\/|TikTok|musical_ly/i.test(agent); // these built-in browsers often block the mic
-const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-let installPrompt = null;
+const insideApp = !window.BarkadaApp && /FBAN|FBAV|Messenger|Instagram|Line\/|TikTok|musical_ly/i.test(agent); // these built-in browsers often block the mic
+const android = /Android/.test(agent) && !window.BarkadaApp;
+const APK = 'https://mrbeara.github.io/barkada/BarkadaTalk.apk';
+// Opens the Android app with this invite. If it isn't installed, the phone downloads it instead.
+const appLink = () => `intent://join${location.hash}#Intent;scheme=barkada;package=com.bear.barkadatalk;S.browser_fallback_url=${encodeURIComponent(APK)};end`;
+const installed = !!window.BarkadaApp || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const native = window.BarkadaApp; // set only inside the Android app
+let installPrompt = null, tryHere = false;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; draw(); });
 // iPhones save the current address, channel included. A manifest would replace it with the plain page, so only others get one.
 if (!iPhone) document.head.append(h('link', { rel: 'manifest', href: 'manifest.json' }));
+
+function joinLink(link) {
+  const at = link.indexOf('#');
+  invited = null;
+  if (at >= 0) readInvite(link.slice(at).trim());
+  if (!invited) return say('That isn’t a Barkada Talk link');
+  sheet = null;
+  if (started) { const same = invited.code === current; if (!known()) channels.push(invited); current = invited.code; invited = null; if (!same) return enter(); }
+  draw();
+}
+window.barkadaJoin = joinLink; // the Android app calls this when someone opens an invite
 
 // ---------- live state ----------
 const sound = new Sound();
@@ -113,7 +130,7 @@ async function begin(name) {
     if (!me.pub) Object.assign(me, await makeKeys());
   } catch (e) {
     starting = false;
-    error = e.name === 'NotAllowedError' ? 'Allow the microphone for this page, then tap Start again.' : e.name === 'NotFoundError' ? 'This device has no microphone.' : 'The microphone didn’t start. Reload the page and try again.';
+    error = e.name === 'NotAllowedError' ? 'Allow the microphone for this page, then tap Start again.' : 'The microphone didn’t start. Reload the page and try again.';
     if (!window.isSecureContext) error = 'Open this page with https:// so the microphone can work.';
     sound.ctx?.close().catch(() => {});
     return draw();
@@ -122,6 +139,7 @@ async function begin(name) {
   if (!channels.length) channels.push({ code: code(), name: 'Barkada', friends: [] });
   current = channel().code;
   started = true;
+  native?.started(channel().name);
   starting = false;
   save();
   await loadInbox();
@@ -139,14 +157,15 @@ function enter() {
   sound.liveClear();
   setLevel(0);
   save();
-  history.replaceState(null, '', inviteLink()); // so a Home Screen icon opens this channel
+  history.replaceState(null, '', new URL(inviteLink()).hash); // so a Home Screen icon opens this channel
   const mine = (room = new Room({
-    code: channel().code, me,
+    code: channel().code, me, blocked: () => blocked,
     onMessage: (m) => { if (room === mine) receive(m); },
     onStatus: (s) => {
       if (room !== mine) return;
       status = s;
-      if (s !== 'online') { live = { members: [], floor: null, turn: null, queue: [] }; if (!recording) sound.record(false); sound.liveClear(); wasMine = wasTurn = false; }
+      if (s === 'online') sendWaiting();
+      else { live = { members: [], floor: null, turn: null, queue: [] }; if (!recording) sound.record(false); sound.liveClear(); wasMine = wasTurn = false; }
       draw();
     },
   }));
@@ -160,16 +179,17 @@ document.addEventListener('visibilitychange', () => { if (started && document.vi
 document.addEventListener('pointerdown', () => { if (started && sound.ctx?.state !== 'running') sound.wake().catch(() => {}); });
 window.addEventListener('online', draw);
 window.addEventListener('offline', draw);
-window.addEventListener('hashchange', () => { readInvite(); if (invited && started) { acceptInvite(); sheet = null; enter(); } else draw(); });
+window.addEventListener('hashchange', () => { if (/[#&]c=/.test(location.hash)) joinLink(location.hash); });
 
 // ---------- messages from friends ----------
 function receive(m) {
   const from = m.by;
-  if (from && blocked.has(from) && m.k !== 'vm' && m.k !== 'ack' && m.k !== 'got') return;
+  if (from && blocked.has(from) && m.k !== 'ack') return;
   if (m.k === 'state') return onState(m);
   if (m.k === 'audio') return onVoice(from, m.d);
   if (m.k === 'sig') {
     const text = String(m.t || '').slice(0, 40);
+    native?.notify(channel().name, `${nameOf(from)}: ${text}`);
     if (!quiet) sound.beep(660, 0.1, 2);
     say(`${nameOf(from)}: ${text}`, null, 7000);
   } else if (m.k === 'sos') {
@@ -177,13 +197,14 @@ function receive(m) {
     recording = null;
     sound.record(false);
     sound.liveClear();
+    native?.notify('Emergency', `${nameOf(from)} needs help`);
     siren();
     draw();
   } else if (m.k === 'vm') onVoicemail(m);
   else if (m.k === 'ack' && typeof m.id === 'string') {
     finished(m.id);
     if (note?.id === m.id) { note = null; say(`${nameOf(m.by)} got your voicemail`); }
-  } else if (m.k === 'got' && note?.id === m.id) { note.phones.add(from); draw(); } else if (m.k === 'dup') {
+  } else if (m.k === 'got') { remove('carry', m.id).catch(() => {}); if (note?.id === m.id) { note.safe = true; draw(); } } else if (m.k === 'dup') {
     room.close();
     room = null;
     status = 'elsewhere';
@@ -203,8 +224,10 @@ function onState(m) {
     const known = friends().find((f) => f.id === p.id);
     if (known) Object.assign(known, { name: p.name, pub: p.pub });
     else channel().friends.push({ id: p.id, name: p.name, pub: p.pub });
-    if (!before.members.some((b) => b.id === p.id)) deliver(p.id);
   }
+  // Someone who switched browsers or reinstalled shows up as a new person. Drop their old entry.
+  const here = new Set(live.members.map((p) => p.id)), names = new Set(live.members.filter((p) => p.id !== me.id).map((p) => p.name.toLowerCase()));
+  channel().friends = friends().filter((f) => here.has(f.id) || !names.has(f.name.toLowerCase()));
   save();
 
   const mine = live.floor?.id === me.id, hearing = live.floor && !mine;
@@ -257,11 +280,13 @@ function onFrame(pcm) {
   if (recording) {
     recording.chunks.push(data);
     if (performance.now() - recording.began >= MAX_VOICEMAIL) stopRecording();
-  } else if (live.floor?.id === me.id) room?.send({ k: 'audio', d: data, x: [...blocked] });
+  } else if (live.floor?.id === me.id) room?.send({ k: 'audio', d: data });
 }
 
+const noMic = () => { if (sound.stream) return false; say('This device has no microphone, so you can only listen'); return true; };
 function press() {
   sound.stopClip();
+  if (['idle', 'turn', 'hear'].includes(mode()) && noMic()) return;
   switch (mode()) {
     case 'idle':
     case 'turn':
@@ -277,6 +302,7 @@ function press() {
 
 // ---------- voicemail ----------
 function record(to) {
+  if (noMic()) return;
   sheet = null;
   sound.stopClip();
   sound.liveClear();
@@ -300,7 +326,7 @@ async function stopRecording() {
     const m = { k: 'vm', id: code(), ch: channel().code, chName: channel().name, from: me.id, name: me.name, to: r.to, at: Date.now(), ...locked };
     await put('carry', m);
     if (online(r.to)) say(`Sending to ${friend.name}`);
-    note = { id: m.id, to: r.to, phones: new Set(), at: new Date() };
+    note = { id: m.id, to: r.to, safe: false, at: new Date() };
     room?.send(m);
     draw();
   } catch (e) { console.warn(e); say('The voicemail couldn’t be saved'); }
@@ -309,11 +335,7 @@ async function stopRecording() {
 async function onVoicemail(m) {
   if (typeof m.id !== 'string' || typeof m.to !== 'string' || !bytes(m.d) || bytes(m.d).length > 900_000 || m.ch !== channel().code) return;
   const clean = { k: 'vm', id: m.id, ch: m.ch, chName: String(m.chName || '').slice(0, 20), from: String(m.from), name: String(m.name || 'Friend').slice(0, 20), to: m.to, at: +m.at || Date.now(), iv: String(m.iv), epk: String(m.epk), d: bytes(m.d).slice() };
-  if (m.to !== me.id) { // not for me: carry it, still locked
-    if (done.includes(m.id) || Date.now() - clean.at > WEEK) return;
-    if ((await all('carry')).length < 40) { await put('carry', clean); room?.send({ k: 'got', id: m.id }); }
-    return;
-  }
+  if (m.to !== me.id) return;
   room?.send({ k: 'ack', id: m.id });
   if (done.includes(m.id) || blocked.has(clean.from) || (await get('inbox', m.id))) return;
   finished(m.id);
@@ -323,6 +345,7 @@ async function onVoicemail(m) {
     await loadInbox();
     if (!quiet) sound.beep(740, 0.1, 3);
     buzz([60, 60, 60]);
+    native?.notify('Voicemail', `${clean.name} sent you a voicemail`);
     say(`${clean.name} sent you a voicemail`, { label: 'Play', run: () => { sheet = 'voicemail'; draw(); play(m.id); } }, 12_000);
     draw();
   } catch { console.warn('a voicemail could not be opened'); }
@@ -334,13 +357,9 @@ function finished(id) {
   remove('carry', id).catch(() => {});
 }
 
-/** A friend came online: hand over anything this phone is carrying for them. */
-async function deliver(id) {
-  await new Promise((r) => setTimeout(r, 400 + Math.random() * 1600)); // so several carriers don't all send at once
-  for (const m of await all('carry')) {
-    if (Date.now() - m.at > WEEK) await remove('carry', m.id);
-    else if (m.to === id && m.ch === current && online(id) && !done.includes(m.id)) room?.send(m);
-  }
+/** Send any voicemail recorded while there was no connection. */
+async function sendWaiting() {
+  for (const m of await all('carry')) if (m.ch === current) room?.send(m);
 }
 
 async function loadInbox() { inbox = (await all('inbox')).sort((a, b) => b.at - a.at); }
@@ -371,7 +390,7 @@ const SIGNALS = ['On my way', 'Wait for me', 'Where are you?', 'I’m here', 'Ye
 function signal(t) {
   sheet = null;
   if (status !== 'online') say('No connection, so it wasn’t sent');
-  else { room.send({ k: 'sig', t, x: [...blocked] }); say(live.members.length > 1 ? `“${t}” sent` : 'Nobody else is online yet'); }
+  else { room.send({ k: 'sig', t }); say(live.members.length > 1 ? `“${t}” sent` : 'Nobody else is online yet'); }
   draw();
 }
 let sosTimer, sosHeld = false;
@@ -417,6 +436,7 @@ function leave() {
   say(`You left ${gone.name}`);
 }
 async function invite() {
+  if (native) return native.share(`Talk with me in ${channel().name} on Barkada Talk: ${inviteLink()}`);
   try { if (navigator.share) return await navigator.share({ title: 'Barkada Talk', text: `Talk with me in ${channel().name}`, url: inviteLink() }); } catch (e) { if (e.name === 'AbortError') return; }
   try { await navigator.clipboard.writeText(inviteLink()); say('Link copied. Send it to your friend.'); } catch { say('Copy the link from the box'); }
 }
@@ -440,15 +460,29 @@ function draw() {
 }
 
 function drawJoin() {
+  // Messenger and similar apps have their own little browser. Starting there makes a second "you",
+  // so send people to their real browser first.
+  if (insideApp && !tryHere) {
+    const link = location.href, copy = async () => { try { await navigator.clipboard.writeText(link); say('Link copied. Paste it in your browser.'); } catch { say('Press and hold the link to copy it'); } };
+    return [h('div.join', {},
+      h('h1', {}, 'One more step'),
+      h('p', {}, iPhone ? 'Messenger can’t run this well. Copy the link, open Safari, and paste it there.' : 'Messenger can’t run this well. Use the app, or open it in Chrome.'),
+      android && h('a.big', { href: appLink() }, 'Open in the app'),
+      !iPhone && h('a.line2.center', { href: `intent://${link.replace(/^https?:\/\//, '')}#Intent;scheme=https;package=com.android.chrome;end` }, 'Open in Chrome'),
+      h(iPhone ? 'button.big' : 'button.line2', { id: 'copy', onclick: copy }, 'Copy the link'),
+      h('input', { type: 'text', readonly: true, value: link, 'aria-label': 'Link', onfocus: (e) => e.target.select() }),
+      h('button', { id: 'here', style: 'min-height:44px;text-decoration:underline', onclick: () => { tryHere = true; draw(); } }, 'Try it here anyway'))];
+  }
   const field = h('input', { type: 'text', id: 'name', maxlength: 20, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'Your name', value: me.name });
   const go = (e) => { e.preventDefault(); if (field.value.trim()) begin(field.value); else field.focus(); };
   return [h('form.join', { onsubmit: go },
     h('h1', {}, invited && !known() ? `Join ${invited.name}` : 'What should your friends call you?'),
-    insideApp && h('p.error', {}, `The mic may not work here. Open this page in ${iPhone ? 'Safari' : 'Chrome'} instead: use the menu at the corner of the screen.`),
     invited && !known() && h('p', {}, 'Type your name, then tap Start and allow the microphone.'),
     field,
     h('button.big', { type: 'submit', disabled: starting }, starting ? 'Starting…' : 'Start'),
-    !installed && !insideApp && h('button.line2', { type: 'button', id: 'get', onclick: () => open('install') }, 'Put it on my Home Screen'),
+    native && !invited && h('button.line2', { type: 'button', id: 'have', onclick: () => open('paste') }, 'I have a friend’s link'),
+    android && h('a.line2.center', { href: appLink() }, invited ? 'Open in the Android app' : 'Get the Android app'),
+    !android && !installed && !insideApp && h('button.line2', { type: 'button', id: 'get', onclick: () => open('install') }, 'Put it on my Home Screen'),
     error && h('p.error', { role: 'alert' }, error),
     h('p', {}, 'Your mic only sends your voice while the screen is red.'))];
 }
@@ -505,14 +539,14 @@ function drawTalk(m) {
 }
 
 function drawNote() {
-  const n = nameOf(note.to), c = note.phones.size;
+  const n = nameOf(note.to);
   const step = (cls, mark, title, sub) => [h('div.track' + cls, {}, h('span.face' + (cls ? '' : '.away'), {}, mark)), h('div', {}, h('strong', {}, title), sub)];
   return [h('div.note', {}, h('h1', {}, `Your voicemail is on its way to ${n}`),
     h('div.steps', {},
       step('', first(n), n, 'We’ll tell you when it arrives'),
-      c ? step('.solid', String(c), c === 1 ? 'Phone carrying it' : 'Phones carrying it', 'Locked, so they can’t listen') : null,
+      note.safe ? step('.solid', icon('tick'), 'Safe on the server', 'Locked, so only they can listen') : null,
       step('.last', icon('mic'), 'You', `Left it at ${note.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`)),
-    h('p', {}, `It arrives when ${n} opens the app and you${c ? ' or a friend carrying it' : ''} are online too.`)),
+    h('p', {}, note.safe ? `It arrives when ${n} opens the app. You can close yours.` : 'It sends as soon as you have internet.')),
   h('button.big', { onclick: () => { note = null; draw(); } }, `Back to ${channel().name}`)];
 }
 
@@ -521,7 +555,7 @@ let sure = false;
 function drawSheet() {
   const box = $('sheet'), focus = document.activeElement?.id, typed = $('newname')?.value;
   const kids = [];
-  if (sheet && (started || sheet === 'install')) {
+  if (sheet && (started || ['install', 'paste'].includes(sheet))) {
     const [title, body] = sheetBody();
     kids.push(h('div.shade', { onclick: () => open(null) }), h('section.sheet', { role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', {}, title), h('button.x', { id: 'close', 'aria-label': 'Close', onclick: () => open(null) }, icon('x'))), body));
   }
@@ -539,9 +573,11 @@ function sheetBody() {
     if (!f) return ['Friend', []];
     return [f.name, [h('p', {}, b ? 'Blocked. You can’t hear each other.' : online(f.id) ? 'Online' : 'Away. A voicemail waits until they’re back.'),
       !b && h('button.big', { id: 'vmto', onclick: () => record(f.id) }, icon('mic', 22), 'Leave a voicemail'),
-      h('button.line2', { onclick: () => { b ? blocked.delete(f.id) : blocked.add(f.id); save(); sheet = null; say(b ? `${f.name} is unblocked` : `${f.name} is blocked`); draw(); } }, b ? 'Unblock' : 'Block')]];
+      h('button.line2', { onclick: () => { b ? blocked.delete(f.id) : blocked.add(f.id); save(); room?.sendBlocked(); sheet = null; say(b ? `${f.name} is unblocked` : `${f.name} is blocked`); draw(); } }, b ? 'Unblock' : 'Block')]];
   }
   switch (sheet) {
+    case 'paste': return ['Join with a link', [h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); joinLink($('newname').value); } },
+      h('input', { type: 'text', id: 'newname', placeholder: 'Paste your friend’s link', 'aria-label': 'Friend’s link', autocomplete: 'off' }), h('button.big', { type: 'submit' }, 'Join'))]];
     case 'install': return ['Put it on your phone', [
       installPrompt ? h('button.big', { onclick: async () => { const p = installPrompt; installPrompt = null; sheet = null; await p.prompt(); draw(); } }, 'Install') :
         h('ol', {}, (iPhone ? ['Open this page in Safari.', 'Tap the Share button, the square with an arrow. You may need to tap the three dots first.', 'Scroll down and tap Add to Home Screen, then Add.'] : ['Open this page in Chrome.', 'Tap the three dots at the top right.', 'Tap Add to Home screen or Install app.']).map((t) => h('li', {}, t))),
@@ -549,7 +585,8 @@ function sheetBody() {
     case 'channels': return ['Channels', [
       channels.map((c) => h('button.row' + (c.code === current ? '.on' : ''), { onclick: () => pick(c.code) }, h('span.face', {}, first(c.name)), h('div', {}, h('strong', {}, c.name), h('small', {}, c.code === current ? 'You’re here' : c.friends.length === 1 ? '1 friend' : `${c.friends.length} friends`)), c.code === current && icon('tick', 26))),
       h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); const v = $('newname').value; if (v.trim()) create(v); } }, h('input', { type: 'text', id: 'newname', maxlength: 20, placeholder: 'New channel name', 'aria-label': 'New channel name' }), h('button.big', { type: 'submit' }, 'Make a channel')),
-      h('p', {}, 'You talk and listen in one channel at a time. To join a friend’s channel, open their link.')]];
+      h('button.line2', { id: 'paste', onclick: () => open('paste') }, 'Join with a link'),
+      h('p', {}, 'You talk and listen in one channel at a time.')]];
     case 'invite': { const qr = qrcode(0, 'M'); qr.addData(inviteLink()); qr.make(); const n = qr.getModuleCount();
       const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); let d = '';
       for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
@@ -576,3 +613,6 @@ window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sheet) ope
 
 readInvite();
 draw();
+
+// The Android back button closes an open panel first.
+window.barkadaBack = () => { if (!sheet) return false; open(null); return true; };

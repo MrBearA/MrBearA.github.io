@@ -6,7 +6,8 @@ export class Sound {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     this.ctx.resume();
     if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+      .catch((e) => { if (e.name === 'NotFoundError') return null; throw e; }); // no microphone: listen only
     await this.ctx.audioWorklet.addModule('worklet.js');
     this.speaker = new AudioWorkletNode(this.ctx, 'speaker', { numberOfInputs: 0, outputChannelCount: [2] });
     this.volume = this.ctx.createGain();
@@ -14,7 +15,7 @@ export class Sound {
     this.mic = new AudioWorkletNode(this.ctx, 'mic');
     this.mic.port.onmessage = (e) => onFrame(e.data);
     this.mic.connect(this.ctx.destination); // it only ever outputs silence
-    this.listen();
+    if (this.stream) this.listen();
   }
 
   listen() {
@@ -27,14 +28,14 @@ export class Sound {
   async wake() {
     if (!this.ctx) return;
     if (this.ctx.state !== 'running') await this.ctx.resume().catch(() => {});
-    if (this.stream.getAudioTracks()[0].readyState === 'ended') {
+    if (this.stream?.getAudioTracks()[0].readyState === 'ended') {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       this.listen();
     }
   }
 
   record(on) {
-    if (!this.mic) return;
+    if (!this.stream) return;
     this.stream.getAudioTracks()[0].enabled = on;
     this.mic.port.postMessage(on);
   }
