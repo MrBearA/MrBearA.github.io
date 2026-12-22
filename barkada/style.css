@@ -85,3 +85,4 @@ input[type=text] { width: 100%; height: 60px; border: 0; border-radius: 20px; pa
 .toast button { min-height: 44px; padding: 0 18px; border-radius: 22px; background: #FFD21F; color: var(--ink); font-weight: 600; }
 @media (max-height: 640px) { .words { min-height: 76px; margin-top: 6px; } .words h2 { font-size: 25px; line-height: 30px; } main { padding-top: 10px; } }
 @media (prefers-reduced-motion: reduce) { .halo { transform: none !important; } body { transition: none; } }
+ol { margin: 0; padding-left: 24px; } li + li { margin-top: 8px; }

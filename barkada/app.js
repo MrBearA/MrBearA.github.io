@@ -53,15 +53,27 @@ let invited = null;
 function readInvite() {
   const p = new URLSearchParams(location.hash.slice(1)), c = p.get('c');
   if (c && /^[a-z0-9]{12,40}$/.test(c)) invited = { code: c, name: (p.get('n') || 'Barkada').trim().slice(0, 20) || 'Barkada', friends: [] };
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  if (invited) settings.set('pending', invited); // still there if they install before tapping Start
+  else if (!channels.length) invited = settings.get('pending', null);
 }
 const inviteLink = () => `${location.origin}${location.pathname}${location.search}#c=${channel().code}&n=${encodeURIComponent(channel().name)}`;
+const known = () => invited && channels.some((c) => c.code === invited.code);
 function acceptInvite() {
   if (!invited) return;
-  if (!channels.some((c) => c.code === invited.code)) channels.push(invited);
-  current = invited.code;
+  if (!known()) { channels.push(invited); current = invited.code; }
+  else if (!installed) current = invited.code; // the Home Screen icon reopens whichever channel was used last
   invited = null;
 }
+
+// ---------- Home Screen ----------
+const agent = navigator.userAgent;
+const iPhone = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
+const insideApp = /FBAN|FBAV|Messenger|Instagram|Line\/|TikTok|musical_ly/i.test(agent); // these built-in browsers often block the mic
+const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; draw(); });
+// iPhones save the current address, channel included. A manifest would replace it with the plain page, so only others get one.
+if (!iPhone) document.head.append(h('link', { rel: 'manifest', href: 'manifest.json' }));
 
 // ---------- live state ----------
 const sound = new Sound();
@@ -127,6 +139,7 @@ function enter() {
   sound.liveClear();
   setLevel(0);
   save();
+  history.replaceState(null, '', inviteLink()); // so a Home Screen icon opens this channel
   const mine = (room = new Room({
     code: channel().code, me,
     onMessage: (m) => { if (room === mine) receive(m); },
@@ -430,10 +443,12 @@ function drawJoin() {
   const field = h('input', { type: 'text', id: 'name', maxlength: 20, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'Your name', value: me.name });
   const go = (e) => { e.preventDefault(); if (field.value.trim()) begin(field.value); else field.focus(); };
   return [h('form.join', { onsubmit: go },
-    h('h1', {}, invited ? `Join ${invited.name}` : 'What should your friends call you?'),
-    invited && h('p', {}, 'Type your name, then tap Start and allow the microphone.'),
+    h('h1', {}, invited && !known() ? `Join ${invited.name}` : 'What should your friends call you?'),
+    insideApp && h('p.error', {}, `The mic may not work here. Open this page in ${iPhone ? 'Safari' : 'Chrome'} instead: use the menu at the corner of the screen.`),
+    invited && !known() && h('p', {}, 'Type your name, then tap Start and allow the microphone.'),
     field,
     h('button.big', { type: 'submit', disabled: starting }, starting ? 'Starting…' : 'Start'),
+    !installed && !insideApp && h('button.line2', { type: 'button', id: 'get', onclick: () => open('install') }, 'Put it on my Home Screen'),
     error && h('p.error', { role: 'alert' }, error),
     h('p', {}, 'Your mic only sends your voice while the screen is red.'))];
 }
@@ -506,7 +521,7 @@ let sure = false;
 function drawSheet() {
   const box = $('sheet'), focus = document.activeElement?.id, typed = $('newname')?.value;
   const kids = [];
-  if (sheet && started) {
+  if (sheet && (started || sheet === 'install')) {
     const [title, body] = sheetBody();
     kids.push(h('div.shade', { onclick: () => open(null) }), h('section.sheet', { role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', {}, title), h('button.x', { id: 'close', 'aria-label': 'Close', onclick: () => open(null) }, icon('x'))), body));
   }
@@ -527,6 +542,10 @@ function sheetBody() {
       h('button.line2', { onclick: () => { b ? blocked.delete(f.id) : blocked.add(f.id); save(); sheet = null; say(b ? `${f.name} is unblocked` : `${f.name} is blocked`); draw(); } }, b ? 'Unblock' : 'Block')]];
   }
   switch (sheet) {
+    case 'install': return ['Put it on your phone', [
+      installPrompt ? h('button.big', { onclick: async () => { const p = installPrompt; installPrompt = null; sheet = null; await p.prompt(); draw(); } }, 'Install') :
+        h('ol', {}, (iPhone ? ['Open this page in Safari.', 'Tap the Share button, the square with an arrow. You may need to tap the three dots first.', 'Scroll down and tap Add to Home Screen, then Add.'] : ['Open this page in Chrome.', 'Tap the three dots at the top right.', 'Tap Add to Home screen or Install app.']).map((t) => h('li', {}, t))),
+      h('p', {}, iPhone ? 'Then open it from the new icon and type your name there.' : 'Then open it from the new icon.')]];
     case 'channels': return ['Channels', [
       channels.map((c) => h('button.row' + (c.code === current ? '.on' : ''), { onclick: () => pick(c.code) }, h('span.face', {}, first(c.name)), h('div', {}, h('strong', {}, c.name), h('small', {}, c.code === current ? 'You’re here' : c.friends.length === 1 ? '1 friend' : `${c.friends.length} friends`)), c.code === current && icon('tick', 26))),
       h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); const v = $('newname').value; if (v.trim()) create(v); } }, h('input', { type: 'text', id: 'newname', maxlength: 20, placeholder: 'New channel name', 'aria-label': 'New channel name' }), h('button.big', { type: 'submit' }, 'Make a channel')),
@@ -544,6 +563,7 @@ function sheetBody() {
           h('button.x', { 'aria-label': `Delete voicemail from ${v.name}`, onclick: async () => { if (on) sound.stopClip(); await remove('inbox', v.id); await loadInbox(); draw(); } }, icon('x', 20))); })]];
     case 'settings': return ['Settings', [
       h('button.switch', { id: 'quiet', role: 'switch', 'aria-checked': String(quiet), onclick: () => { quiet = !quiet; if (quiet) sound.liveClear(); save(); draw(); } }, h('span', {}, 'Quiet mode', h('small', {}, 'No sound. Live talk is saved as voicemail. Emergencies still sound.')), h('i')),
+      !installed && h('button.line2', { onclick: () => open('install') }, 'Put it on my Home Screen'),
       h('p', {}, `You’re ${me.name}. Keep this page open and the screen on while you talk.`),
       h('button.line2.red', { onclick: () => { if (sure) leave(); else { sure = true; drawSheet(); } } }, sure ? `Tap again to leave ${channel().name}` : `Leave ${channel().name}`)]];
   }
