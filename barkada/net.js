@@ -6,6 +6,7 @@ import { pack, unpack } from './wire.js';
 // Only for testing on this computer. Ignored everywhere else.
 const local = location.hostname === 'localhost' && new URLSearchParams(location.search).get('server');
 const base = local ? `ws://localhost:${+local}` : SERVER;
+export const HTTP = base.replace(/^ws/, 'http');
 const LOST = 25_000;
 
 export class Room {
@@ -31,7 +32,7 @@ export class Room {
     this.seen = Date.now();
     ws.onopen = () => {
       this.tries = 0;
-      this.send({ k: 'hello', v: 1, id: this.me.id, name: this.me.name, pub: this.me.pub });
+      this.send({ k: 'hello', v: 2, id: this.me.id, name: this.me.name, pub: this.me.pub, st: this.me.st });
       this.sendBlocked();
       this.onStatus('online');
     };

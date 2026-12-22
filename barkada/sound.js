@@ -64,6 +64,7 @@ export class Sound {
   }
 
   live(pcm) { this.speaker?.port.postMessage(pcm); }
+  loud(v) { if (this.volume) this.volume.gain.value = v; }
   liveEnd() { this.speaker?.port.postMessage('end'); }
   liveClear() { this.speaker?.port.postMessage('clear'); }
 
@@ -93,6 +94,16 @@ export class Sound {
     const timer = setInterval(() => onTime(Math.min(1, (this.ctx.currentTime - begin) / buffer.duration)), 100);
     const clip = (this.clip = { node, end: () => { clearInterval(timer); if (this.clip === clip) this.clip = null; onTime(null); } });
     node.onended = clip.end;
+    node.start();
+  }
+
+  /** A fun sound or an effect, on top of anything else. */
+  fx(voice) {
+    if (!this.ctx) return;
+    const pcm = decode(voice), buffer = this.ctx.createBuffer(1, Math.max(1, pcm.length), 16000), data = buffer.getChannelData(0), node = this.ctx.createBufferSource();
+    for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
+    node.buffer = buffer;
+    node.connect(this.ctx.destination);
     node.start();
   }
 

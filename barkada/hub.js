@@ -35,7 +35,7 @@ export class Hub {
         if (!this.floor && (!this.turn || this.turn.id === id)) {
           this.turn = null;
           this.queue = this.queue.filter((q) => q !== id);
-          this.floor = { id, since: this.now(), last: this.now() };
+          this.floor = { id, since: this.now(), last: this.now(), to: this.members.has(m.to) && m.to !== id ? m.to : undefined }; // "to" = only this friend hears it
         } else if (this.floor?.id !== id && !this.queue.includes(id)) this.queue.push(id);
         this.publish();
         break;
@@ -53,13 +53,26 @@ export class Hub {
       case 'audio':
         if (this.floor?.id !== id) break;
         this.floor.last = this.now();
-        this.relay(id, { k: 'audio', d: m.d }, true);
+        this.relay(id, { k: 'audio', d: m.d, c: m.c }, true, this.floor.to);
         break;
       case 'skip': // people this friend blocked
         this.members.get(id).skip = new Set((Array.isArray(m.ids) ? m.ids : []).slice(0, 200));
         break;
       case 'sig':
         this.relay(id, { k: 'sig', t: String(m.t || '').slice(0, 40) }, true);
+        break;
+      case 'snd':
+        this.relay(id, { k: 'snd', s: String(m.s || '').slice(0, 20) }, true);
+        break;
+      case 'loc':
+        if (Math.abs(m.lat) <= 90 && Math.abs(m.lon) <= 180) this.relay(id, { k: 'loc', lat: +m.lat, lon: +m.lon }, true);
+        break;
+      case 'st': // free, busy, driving, sleeping
+        this.members.get(id).info.st = String(m.st || '').slice(0, 10);
+        this.publish();
+        break;
+      case 're': // heard, or a reaction to a voicemail
+        this.members.get(m.to)?.send({ k: 're', id: m.id, t: String(m.t || '').slice(0, 12), by: id });
         break;
       case 'sos': // an emergency cuts in on anyone
         this.floor = this.turn = null;
@@ -78,9 +91,9 @@ export class Hub {
     }
   }
 
-  relay(from, m, mindBlocks = false) {
+  relay(from, m, mindBlocks = false, only = null) {
     const skip = this.members.get(from)?.skip;
-    for (const [id, member] of this.members) if (id !== from && !(mindBlocks && (skip?.has(id) || member.skip.has(from)))) member.send({ ...m, by: from });
+    for (const [id, member] of this.members) if (id !== from && (!only || id === only) && !(mindBlocks && (skip?.has(id) || member.skip.has(from)))) member.send({ ...m, by: from });
   }
 
   next() {
@@ -101,7 +114,7 @@ export class Hub {
     const state = {
       k: 'state',
       members: [...this.members].map(([id, m]) => ({ id, ...m.info })),
-      floor: this.floor && { id: this.floor.id, ms: t - this.floor.since },
+      floor: this.floor && { id: this.floor.id, ms: t - this.floor.since, to: this.floor.to },
       turn: this.turn && { id: this.turn.id, ms: this.turn.until - t },
       queue: [...this.queue],
     };
