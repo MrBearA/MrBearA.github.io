@@ -51,6 +51,9 @@ export class Room {
 
   check() {
     if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const left = this.ws.bufferedAmount; // a voicemail can take a while to send on weak signal
+    if (left && left !== this.left) this.seen = Date.now();
+    this.left = left;
     if (Date.now() - this.seen > LOST) { const ws = this.ws; ws.close(); ws.onclose?.(); } // looks open but nothing comes back
     else this.ws.send('ping');
   }

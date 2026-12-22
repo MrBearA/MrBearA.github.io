@@ -4,16 +4,18 @@ import { encode, decode, loudness, bytes, join } from './codec.js';
 import { makeKeys, lock, unlock } from './crypt.js';
 import { all, get, put, remove, settings } from './store.js';
 
-const WEEK = 7 * 24 * 3600e3, MAX_VOICEMAIL = 30_000;
+const WEEK = 7 * 24 * 3600e3, MAX_VOICEMAIL = 60_000;
 const $ = (id) => document.getElementById(id);
 const code = (n = 20) => [...crypto.getRandomValues(new Uint8Array(n))].map((x) => 'abcdefghjkmnpqrstuvwxyz23456789'[x % 31]).join('');
 
 // ---------- small helpers for drawing ----------
 const ICON = {
-  mic: 'M12 2.5a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0v-6a3 3 0 0 1 3-3zM5 11.5a7 7 0 0 0 14 0M12 18.5v3', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18',
+  mic: 'M12 2.5a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0v-6a3 3 0 0 1 3-3zM5 11.5a7 7 0 0 0 14 0M12 18.5v3', x: 'M6 6l12 12M18 6L6 18',
   hand: 'M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15',
-  replay: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.500', invite: 'M12 5v14M5 12h14', voicemail: 'M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4', signal: 'M13 3L5 13.500h6L10 21l8-10.500h-6z',
+  replay: 'M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.500', invite: 'M12 5v14M5 12h14', log: 'M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4', signal: 'M13 3L5 13.500h6L10 21l8-10.500h-6z',
   alert: 'M12 3l9.500 17h-19zM12 10v4M12 17v.01', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  mute: 'M4 9.500v5h3.500L12 19V5L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5', sound: 'M4 9.500v5h3.500L12 19V5L7.500 9.500zM16 9a4.200 4.200 0 0 1 0 6M18.500 6.500a8 8 0 0 1 0 11',
+  back: 'M15 5l-7 7 7 7', pencil: 'M4 20l1-4.500L16 4.500l3.500 3.500L8.500 19zM13.500 7l3.500 3.500', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
   tick: 'M5 12.500l4.500 4.500L19 7.500', play: 'M8 5l11 7-11 7z', pause: 'M8 5v14M16 5v14',
 };
 function icon(name, size = 24) {
@@ -43,7 +45,7 @@ const me = settings.get('me', null) || { id: code(16), name: '' };
 let channels = settings.get('channels', []);
 let current = settings.get('current', null);
 let blocked = new Set(settings.get('blocked', []));
-let done = settings.get('done', []); // voicemails already received by someone
+let done = settings.get('done', []); // messages already received by someone
 let quiet = settings.get('quiet', false);
 const save = () => { settings.set('me', me); settings.set('channels', channels); settings.set('current', current); settings.set('blocked', [...blocked]); settings.set('done', done.slice(-300)); settings.set('quiet', quiet); };
 const channel = () => channels.find((c) => c.code === current) || channels[0];
@@ -59,13 +61,6 @@ function readInvite(hash = location.hash) {
 const page = () => (window.BarkadaApp ? 'https://mrbeara.github.io/barkada/' : `${location.origin}${location.pathname}${location.search}`);
 const inviteLink = () => `${page()}#c=${channel().code}&n=${encodeURIComponent(channel().name)}`;
 const known = () => invited && channels.some((c) => c.code === invited.code);
-function acceptInvite() {
-  if (!invited) return;
-  if (!known()) { channels.push(invited); current = invited.code; }
-  else if (!installed) current = invited.code; // the Home Screen icon reopens whichever channel was used last
-  invited = null;
-}
-
 // ---------- Home Screen ----------
 const agent = navigator.userAgent;
 const iPhone = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
@@ -87,18 +82,18 @@ function joinLink(link) {
   if (at >= 0) readInvite(link.slice(at).trim());
   if (!invited) return say('That isn’t a Barkada Talk link');
   sheet = null;
-  if (started) { const same = invited.code === current; if (!known()) channels.push(invited); current = invited.code; invited = null; if (!same) return enter(); }
-  draw();
+  if (me.name) return go(invited);
+  draw(); // the name popup comes first
 }
 window.barkadaJoin = joinLink; // the Android app calls this when someone opens an invite
 
 // ---------- live state ----------
 const sound = new Sound();
-let room = null, status = 'connecting', started = false, starting = false, error = '', wake = null;
+let room = null, status = 'connecting', started = false, inside = false, // inside = looking at a channel, not the list
+   starting = false, error = '', wake = null;
 let live = { members: [], floor: null, turn: null, queue: [] };
 let floorSince = 0, turnUntil = 0, wasMine = false, wasTurn = false;
-let recording = null; // { to, chunks, began } while leaving a voicemail
-let note = null;      // a voicemail on its way
+let recording = null; // { to, chunks, began } while recording a message for one friend
 let alert = null;     // an emergency on screen
 let heard = [], last = null; // the last live talk, for Replay
 let sheet = null, toast = null, toastTimer, inbox = [], playing = null, levelNow = 0;
@@ -108,21 +103,45 @@ const online = (id) => live.members.some((m) => m.id === id);
 const nameOf = (id) => live.members.find((m) => m.id === id)?.name || friends().find((f) => f.id === id)?.name || 'Friend';
 const fresh = () => inbox.filter((v) => !v.played).length;
 function mode() {
-  if (!started) return 'join';
+  if (!me.name) return 'join';
   if (alert) return 'alert';
   if (recording) return 'rec';
+  if (!started || !inside) return 'list';
   if (live.floor?.id === me.id) return 'talk';
   if (live.floor) return live.queue.includes(me.id) ? 'next' : 'hear';
   if (live.turn?.id === me.id) return 'turn';
-  if (note) return 'note';
   return 'idle';
 }
 
 // ---------- starting ----------
-async function begin(name) {
+function setName(name) {
+  const clean = name.trim().slice(0, 20), had = me.name;
+  if (!clean) return;
+  me.name = clean;
+  if (!had && !channels.length && !invited) channels.push({ code: code(), name: 'Barkada', friends: [] });
+  save();
+  if (!had && invited) return go(invited);
+  if (started && clean !== had) enter(); // friends see the new name
+  if (had) { sheet = null; say(`Your name is now ${clean}`); }
+  draw();
+}
+
+/** Opens a channel. The first time, this is also the tap that turns on the sound and microphone. */
+async function go(c) {
   if (starting) return;
+  sheet = null;
+  if (!started && !(await begin())) return;
+  const same = room && c.code === current;
+  if (!channels.some((x) => x.code === c.code)) channels.push(c);
+  if (invited?.code === c.code) invited = null;
+  current = c.code;
+  inside = true;
+  save();
+  if (same && status !== 'elsewhere') draw(); else enter();
+}
+
+async function begin() {
   starting = true;
-  me.name = name.trim().slice(0, 20);
   error = '';
   draw();
   try {
@@ -130,27 +149,24 @@ async function begin(name) {
     if (!me.pub) Object.assign(me, await makeKeys());
   } catch (e) {
     starting = false;
-    error = e.name === 'NotAllowedError' ? 'Allow the microphone for this page, then tap Start again.' : 'The microphone didn’t start. Reload the page and try again.';
+    error = e.name === 'NotAllowedError' ? 'Allow the microphone for this page, then pick a channel again.' : 'The microphone didn’t start. Reload the page and try again.';
     if (!window.isSecureContext) error = 'Open this page with https:// so the microphone can work.';
     sound.ctx?.close().catch(() => {});
-    return draw();
+    draw();
+    return false;
   }
-  acceptInvite();
-  if (!channels.length) channels.push({ code: code(), name: 'Barkada', friends: [] });
-  current = channel().code;
   started = true;
-  native?.started(channel().name);
   starting = false;
-  save();
+  native?.started('Barkada Talk');
   await loadInbox();
   stayAwake();
-  enter();
+  return true;
 }
 
 function enter() {
   room?.close();
   live = { members: [], floor: null, turn: null, queue: [] };
-  note = last = null;
+  last = null;
   heard = [];
   wasMine = wasTurn = false;
   sound.record(false);
@@ -203,8 +219,8 @@ function receive(m) {
   } else if (m.k === 'vm') onVoicemail(m);
   else if (m.k === 'ack' && typeof m.id === 'string') {
     finished(m.id);
-    if (note?.id === m.id) { note = null; say(`${nameOf(m.by)} got your voicemail`); }
-  } else if (m.k === 'got') { remove('carry', m.id).catch(() => {}); if (note?.id === m.id) { note.safe = true; draw(); } } else if (m.k === 'dup') {
+    if (inbox.some((v) => v.id === m.id && v.mine)) { mark(m.id, 'delivered'); say(`${nameOf(m.by)} got your voicemail`); }
+  } else if (m.k === 'got') { remove('carry', m.id).catch(() => {}); mark(m.id, 'sent'); } else if (m.k === 'dup') {
     room.close();
     room = null;
     status = 'elsewhere';
@@ -218,7 +234,7 @@ function onState(m) {
   if (m.floor) floorSince = now - m.floor.ms;
   if (m.turn) turnUntil = now + m.turn.ms;
 
-  // Remember friends so you can leave a voicemail when they're away.
+  // Remember friends so you can leave a message when they're away.
   for (const p of live.members) {
     if (p.id === me.id) continue;
     const known = friends().find((f) => f.id === p.id);
@@ -334,7 +350,7 @@ async function soundCheck() {
 }
 let testing = null, testLevel = () => {};
 
-// ---------- voicemail ----------
+// ---------- messages for one friend ----------
 function record(to) {
   if (noMic()) return;
   sheet = null;
@@ -346,28 +362,43 @@ function record(to) {
   draw();
 }
 
-async function stopRecording() {
+async function stopRecording(keep = true) {
   const r = recording;
   if (!r) return;
   recording = null;
   sound.record(false);
   setLevel(0);
+  sheet = { who: r.to };
   draw();
+  if (!keep) return;
   const friend = friends().find((f) => f.id === r.to);
   if (r.chunks.length < 10 || !friend?.pub) return say(friend?.pub ? 'That was too short, so it wasn’t sent' : 'You need to meet online once first');
   try {
-    const locked = await lock(join(r.chunks), friend.pub);
-    const m = { k: 'vm', id: code(), ch: channel().code, chName: channel().name, from: me.id, name: me.name, to: r.to, at: Date.now(), ...locked };
-    await put('carry', m);
-    if (online(r.to)) say(`Sending to ${friend.name}`);
-    note = { id: m.id, to: r.to, safe: false, at: new Date() };
+    const voice = join(r.chunks), locked = await lock(voice, friend.pub), id = code(), at = Date.now();
+    const m = { k: 'vm', id, ch: channel().code, chName: channel().name, from: me.id, name: me.name, to: r.to, at, ...locked };
+    await put('carry', m); // stays here until the server has it, even with no internet
+    await put('inbox', { id, mine: true, status: 'waiting', from: r.to, name: friend.name, chName: channel().name, at, voice, played: true });
+    await loadInbox();
     room?.send(m);
     draw();
   } catch (e) { console.warn(e); say('The voicemail couldn’t be saved'); }
 }
 
+/** Moves one of my messages along: waiting, sent (the server has it), delivered. */
+async function mark(id, state) {
+  const v = inbox.find((x) => x.id === id && x.mine);
+  if (!v || v.status === 'delivered' || v.status === state) return;
+  v.status = state;
+  drawSheet();
+  await put('inbox', v);
+}
+
+/** The log with one friend, newest first. A friend who reinstalled keeps the same log. */
+const samePerson = (v, f) => v.from === f.id || v.name.toLowerCase() === f.name.toLowerCase();
+const logWith = (f) => inbox.filter((v) => samePerson(v, f));
+
 async function onVoicemail(m) {
-  if (typeof m.id !== 'string' || typeof m.to !== 'string' || !bytes(m.d) || bytes(m.d).length > 900_000 || m.ch !== channel().code) return;
+  if (typeof m.id !== 'string' || typeof m.to !== 'string' || !bytes(m.d) || bytes(m.d).length > 1_000_000 || m.ch !== channel().code) return;
   const clean = { k: 'vm', id: m.id, ch: m.ch, chName: String(m.chName || '').slice(0, 20), from: String(m.from), name: String(m.name || 'Friend').slice(0, 20), to: m.to, at: +m.at || Date.now(), iv: String(m.iv), epk: String(m.epk), d: bytes(m.d).slice() };
   if (m.to !== me.id) return;
   room?.send({ k: 'ack', id: m.id });
@@ -379,10 +410,10 @@ async function onVoicemail(m) {
     await loadInbox();
     if (!quiet) sound.beep(740, 0.1, 3);
     buzz([60, 60, 60]);
-    native?.notify('Voicemail', `${clean.name} sent you a voicemail`);
-    say(`${clean.name} sent you a voicemail`, { label: 'Play', run: () => { sheet = 'voicemail'; draw(); play(m.id); } }, 12_000);
+    native?.notify(`Hey! ${clean.name} sent you a voicemail`, `${when(clean.at)} in ${clean.chName}. Tap to listen.`);
+    if (sheet?.who !== clean.from) say(`Hey! ${clean.name} sent you a voicemail`, { label: 'Play', run: () => { sheet = { who: clean.from }; draw(); play(m.id); } }, 12_000);
     draw();
-  } catch { console.warn('a voicemail could not be opened'); }
+  } catch { console.warn('a message could not be opened'); }
 }
 
 function finished(id) {
@@ -391,7 +422,7 @@ function finished(id) {
   remove('carry', id).catch(() => {});
 }
 
-/** Send any voicemail recorded while there was no connection. */
+/** Send any messages recorded while there was no connection. */
 async function sendWaiting() {
   for (const m of await all('carry')) if (m.ch === current) room?.send(m);
 }
@@ -458,14 +489,14 @@ function say(text, action = null, ms = 3200, id = null) {
 }
 
 // ---------- channels ----------
-function pick(c) { sheet = null; if (c !== current) { current = c; enter(); } else draw(); }
-function create(name) { const c = { code: code(), name: name.trim().slice(0, 20), friends: [] }; channels.push(c); current = c.code; enter(); sheet = 'invite'; draw(); }
+function create(name) { const c = { code: code(), name: name.trim().slice(0, 20), friends: [] }; go(c).then(() => { if (inside) { sheet = 'invite'; draw(); } }); }
 function leave() {
   const gone = channel();
   channels = channels.filter((c) => c !== gone);
   if (!channels.length) channels.push({ code: code(), name: 'Barkada', friends: [] });
   current = channels[0].code;
   sheet = null;
+  inside = false;
   enter();
   say(`You left ${gone.name}`);
 }
@@ -488,7 +519,7 @@ function draw() {
   const color = getComputedStyle(document.body).getPropertyValue('--bg').trim();
   document.querySelector('meta[name=theme-color]').content = color;
   const focus = document.activeElement?.id;
-  $('app').replaceChildren(...(m === 'join' ? drawJoin() : m === 'note' ? drawNote() : drawTalk(m)));
+  $('app').replaceChildren(...(m === 'join' ? drawJoin() : m === 'list' ? drawList() : drawTalk(m)));
   if (focus) $(focus)?.focus({ preventScroll: true });
   drawSheet();
 }
@@ -507,18 +538,28 @@ function drawJoin() {
       h('input', { type: 'text', readonly: true, value: link, 'aria-label': 'Link', onfocus: (e) => e.target.select() }),
       h('button', { id: 'here', style: 'min-height:44px;text-decoration:underline', onclick: () => { tryHere = true; draw(); } }, 'Try it here anyway'))];
   }
-  const field = h('input', { type: 'text', id: 'name', maxlength: 20, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'Your name', value: me.name });
-  const go = (e) => { e.preventDefault(); if (field.value.trim()) begin(field.value); else field.focus(); };
-  return [h('form.join', { onsubmit: go },
-    h('h1', {}, invited && !known() ? `Join ${invited.name}` : 'What should your friends call you?'),
-    invited && !known() && h('p', {}, 'Type your name, then tap Start and allow the microphone.'),
+  const field = h('input', { type: 'text', id: 'name', maxlength: 20, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'Your name' });
+  const submit = (e) => { e.preventDefault(); if (field.value.trim()) setName(field.value); else field.focus(); };
+  return [h('form.join.card', { onsubmit: submit, role: 'dialog', 'aria-label': 'Your name' },
+    h('h1', {}, invited ? `Join ${invited.name}` : 'What’s your name?'),
+    h('p', {}, 'Your friends will see this. You can change it later in Settings.'),
     field,
-    h('button.big', { type: 'submit', disabled: starting }, starting ? 'Starting…' : 'Start'),
-    native && !invited && h('button.line2', { type: 'button', id: 'have', onclick: () => open('paste') }, 'I have a friend’s link'),
-    android && h('a.line2.center', { href: appLink() }, invited ? 'Open in the Android app' : 'Get the Android app'),
-    !android && !installed && !insideApp && h('button.line2', { type: 'button', id: 'get', onclick: () => open('install') }, 'Put it on my Home Screen'),
+    h('button.big', { type: 'submit' }, 'Continue'))];
+}
+
+function drawList() {
+  const rows = invited && !known() ? [invited, ...channels] : channels;
+  return [
+    h('div.top', {}, h('h1.title', {}, 'Channels'), h('button.x', { id: 'nt', 'aria-label': 'Settings', onclick: () => open('settings') }, icon('settings', 26))),
+    h('p.hello', {}, starting ? 'Starting…' : `Hi ${me.name}. Pick a channel to start talking.`),
     error && h('p.error', { role: 'alert' }, error),
-    h('p', {}, 'Your mic only sends your voice while the screen is red.'))];
+    h('div.list', {}, rows.map((c) => h('button.row.on', { disabled: starting, onclick: () => go(c) }, h('span.face', {}, first(c.name)),
+      h('div', {}, h('strong', {}, c === invited ? `Join ${c.name}` : c.name), h('small', {}, c === invited ? 'You were invited' : started && c.code === current ? 'You’re connected here' : !c.friends.length ? 'No friends yet' : c.friends.length === 1 ? '1 friend' : `${c.friends.length} friends`))))),
+    h('div.under', {},
+      h('button.big', { id: 'new', onclick: () => open('new') }, icon('invite', 22), 'Make a channel'),
+      h('button.line2', { id: 'paste', onclick: () => open('paste') }, 'Join with a link'),
+      android && h('a.line2.center', { href: appLink() }, invited ? 'Open in the Android app' : 'Get the Android app'),
+      !android && !installed && h('button.line2', { id: 'get', onclick: () => open('install') }, 'Put it on my Home Screen'))];
 }
 
 function words(m) {
@@ -526,31 +567,31 @@ function words(m) {
   const secs = () => `${clock(performance.now() - floorSince)} of 1:00`;
   switch (m) {
     case 'talk': return ['You’re talking', secs()];
-    case 'rec': return [`Voicemail for ${nameOf(recording.to)}`, `${clock(performance.now() - recording.began)} of 0:30`];
-    case 'hear': return blocked.has(live.floor.id) ? ['Someone is talking', 'You blocked this person'] : [`${nameOf(live.floor.id)} is talking`, quiet ? 'Quiet mode, saved as voicemail' : 'Want to talk next? Raise your hand'];
+    case 'rec': return [`Voicemail for ${nameOf(recording.to)}`, `${clock(performance.now() - recording.began)} of 1:00`];
+    case 'hear': return blocked.has(live.floor.id) ? ['Someone is talking', 'You blocked this person'] : [`${nameOf(live.floor.id)} is talking`, quiet ? 'Muted, saved in your voice log' : 'Want to talk next? Raise your hand'];
     case 'next': { const place = live.queue.indexOf(me.id); return [place ? `${place} ahead of you` : 'You’re next', `${nameOf(live.floor.id)} can see your hand`]; }
     case 'turn': return ['Your turn', `Tap within ${Math.max(1, Math.ceil((turnUntil - performance.now()) / 1000))} seconds`];
     case 'alert': return alert.from === me.id ? ['Alert sent', `To ${alert.count === 1 ? '1 friend' : alert.count + ' friends'} online. This does not call 911.`] : [`${nameOf(alert.from)} needs help`, 'Talk to them or call them now. This does not call 911.'];
   }
   if (status === 'elsewhere') return ['Open in another tab', 'Close this one, or reload it to talk here'];
-  if (status !== 'online') return navigator.onLine ? ['Connecting…', 'This can take a few seconds'] : ['No internet', 'You can still leave voicemail. It sends when you’re back.'];
+  if (status !== 'online') return navigator.onLine ? ['Connecting…', 'This can take a few seconds'] : ['No internet', 'Tap a friend to record a voicemail. It sends when you’re back.'];
   if (live.turn) return [`${nameOf(live.turn.id)}’s turn`, 'They have a few seconds to talk'];
-  if (!others.length) return ['Nobody else is here yet', friends().length ? 'Tap a friend to leave a voicemail' : 'Tap Invite and send the link'];
-  return [others.length === 1 ? '1 friend online' : `${others.length} friends online`, quiet ? 'Quiet mode is on' : 'Tap Talk, they hear you anywhere'];
+  if (!others.length) return ['Nobody else is here yet', friends().length ? 'Tap a friend to send a voicemail' : 'Tap Invite and send the link'];
+  return [others.length === 1 ? '1 friend online' : `${others.length} friends online`, quiet ? 'Muted. Talk is saved in your voice log' : 'Tap Talk, they hear you anywhere'];
 }
 
 function drawTalk(m) {
   const calm = m === 'idle', loud = m === 'talk' || m === 'rec' || m === 'hear' || m === 'next';
   const people = [...friends()].sort((a, b) => online(b.id) - online(a.id)).slice(0, 8);
-  const button = { idle: ['mic', live.turn ? 'Raise hand' : 'Talk'], turn: ['mic', 'Talk'], talk: [null, 'Stop'], rec: [null, 'Stop'], hear: [null, 'Raise hand'], next: [null, 'Lower hand'], alert: ['x', 'Close'] }[m];
+  const button = { idle: ['mic', live.turn ? 'Raise hand' : 'Talk'], turn: ['mic', 'Talk'], talk: [null, 'Stop'], rec: [null, 'Send'], hear: [null, 'Raise hand'], next: [null, 'Lower hand'], alert: ['x', 'Close'] }[m];
   const [title, sub] = words(m);
   const bars = () => h('div.bars', { 'aria-hidden': 'true' }, [0.45, 0.75, 1, 0.75, 0.45].map((k) => h('i', { style: `--k:${k}` })));
-  const nav = (name, label, props) => h('button', { type: 'button', ...props }, icon(name), label, name === 'voicemail' && fresh() ? h('em', { 'aria-label': `${fresh()} new` }, String(fresh())) : null);
+  const nav = (name, label, props) => h('button', { type: 'button', ...props }, icon(name), label, name === 'log' && fresh() ? h('em', { 'aria-label': `${fresh()} new` }, String(fresh())) : null);
   return [
     h('div.top', {},
-      h('h1', {}, h('button.channel', { id: 'ch', disabled: !(calm || m === 'hear' || m === 'next'), 'aria-label': `${channel().name}, switch channel`, onclick: () => open('channels') }, h('span', {}, channel().name), icon('down', 22))),
-      h('span.pill', {}, status === 'online' ? 'Online' : navigator.onLine ? 'Connecting' : 'No internet')),
-    h('div.tools', {}, calm && [
+      h('h1', {}, h('button.channel', { id: 'ch', disabled: !(calm || m === 'hear'), 'aria-label': `${channel().name}, back to channels`, onclick: () => { inside = false; draw(); } }, icon('back', 24), h('span', {}, channel().name))),
+      h('div.right', {}, h('span.pill', {}, status === 'online' ? 'Online' : navigator.onLine ? 'Connecting' : 'No internet'), calm && h('button.x', { id: 'nt', 'aria-label': 'Settings', onclick: () => open('settings') }, icon('settings', 26)))),
+    h('div.tools', {}, m === 'rec' && h('button.chip', { id: 'cancel', onclick: () => stopRecording(false) }, icon('x', 20), 'Cancel'), calm && [
       h('button.chip', { id: 'inv', onclick: () => open('invite') }, icon('invite', 20), 'Invite'),
       last && !blocked.has(last.from) && h('button.chip', { id: 'rep', onclick: replay }, icon(playing?.id === 'replay' ? 'pause' : 'replay', 20), `${playing?.id === 'replay' ? 'Playing' : 'Replay'} ${nameOf(last.from)}`)]),
     h('div.stage', {},
@@ -565,49 +606,71 @@ function drawTalk(m) {
       h('button.talk' + (m === 'hear' ? '.line' : ''), { id: 'talk', disabled: calm && status !== 'online', onclick: press }, button[0] ? icon(button[0], 50) : bars(), button[1])),
     h('div.words', { id: 'words', 'aria-live': 'polite' }, h('h2', {}, title), h('p', { id: 'sub' }, sub)),
     h('nav', { 'aria-label': 'Main' }, calm && [
-      nav('voicemail', 'Voicemail', { id: 'nv', onclick: () => open('voicemail') }),
+      nav(quiet ? 'mute' : 'sound', quiet ? 'Unmute' : 'Mute', { id: 'nm', 'aria-pressed': String(quiet), onclick: toggleMute }),
+      nav('log', 'Voice log', { id: 'nv', onclick: () => open('log') }),
       nav('signal', 'Signals', { id: 'ns', onclick: () => open('signals') }),
-      nav('alert', 'Emergency', { id: 'ne', 'aria-label': 'Emergency, hold for 2 seconds', onpointerdown: sosDown, onpointerup: sosUp, onpointerleave: sosUp, onkeydown: sosDown, onkeyup: sosUp, oncontextmenu: (e) => e.preventDefault() }),
-      nav('settings', 'Settings', { id: 'nt', onclick: () => open('settings') })]),
+      nav('alert', 'Emergency', { id: 'ne', 'aria-label': 'Emergency, hold for 2 seconds', onpointerdown: sosDown, onpointerup: sosUp, onpointerleave: sosUp, onkeydown: sosDown, onkeyup: sosUp, oncontextmenu: (e) => e.preventDefault() })]),
   ];
 }
 
-function drawNote() {
-  const n = nameOf(note.to);
-  const step = (cls, mark, title, sub) => [h('div.track' + cls, {}, h('span.face' + (cls ? '' : '.away'), {}, mark)), h('div', {}, h('strong', {}, title), sub)];
-  return [h('div.note', {}, h('h1', {}, `Your voicemail is on its way to ${n}`),
-    h('div.steps', {},
-      step('', first(n), n, 'We’ll tell you when it arrives'),
-      note.safe ? step('.solid', icon('tick'), 'Safe on the server', 'Locked, so only they can listen') : null,
-      step('.last', icon('mic'), 'You', `Left it at ${note.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`)),
-    h('p', {}, note.safe ? `It arrives when ${n} opens the app. You can close yours.` : 'It sends as soon as you have internet.')),
-  h('button.big', { onclick: () => { note = null; draw(); } }, `Back to ${channel().name}`)];
+const when = (at) => new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const STATE = { waiting: 'Waiting for internet', sent: 'Sent', delivered: 'Delivered' };
+function entry(v) {
+  const on = playing?.id === v.id, plain = `${v.mine ? 'To' : 'From'} ${v.name}`;
+  return h('div.row' + (v.played ? '' : '.new') + (v.mine ? '.mine' : ''), {},
+    h('button.face', { id: 'p' + v.id, 'aria-label': on ? 'Stop' : `Play ${v.title || plain}`, onclick: () => play(v.id) }, icon(on ? 'pause' : 'play', 22)),
+    h('div', {}, h('strong', {}, v.title || plain), v.title && h('small', {}, plain), h('small', {}, `${when(v.at)}, ${clock(bytes(v.voice).length / 16)}${v.mine ? `. ${STATE[v.status]}` : ''}`), on && h('div.progress', {}, h('i', { style: `width:${playing.at * 100}%` }))),
+    h('button.act', { id: 'r' + v.id, 'aria-label': `Rename ${v.title || plain}`, onclick: () => { ask = { rename: true, v }; drawSheet(); $('title')?.focus(); } }, icon('pencil', 21)),
+    h('button.act', { id: 'd' + v.id, 'aria-label': `Delete ${v.title || plain}`, onclick: () => { ask = { v }; drawSheet(); } }, icon('trash', 21)));
 }
 
-function open(s) { sheet = s; sure = false; checking = null; draw(); }
+let ask = null; // the small popup for renaming or deleting one voicemail
+function drawAsk() {
+  const { v, rename } = ask, close = () => { ask = null; drawSheet(); };
+  const finish = async (e) => {
+    e.preventDefault();
+    if (rename) { v.title = $('title').value.trim().slice(0, 40); await put('inbox', v); }
+    else { if (playing?.id === v.id) sound.stopClip(); await remove('inbox', v.id); await loadInbox(); }
+    ask = null;
+    draw();
+  };
+  const two = (label, cls) => h('div.two', {}, h('button.line2', { type: 'button', id: 'no', onclick: close }, 'Cancel'), h('button.big' + cls, { type: 'submit', id: 'yes' }, label));
+  return [h('div.shade.over', { onclick: close }), h('form.ask', { role: 'alertdialog', 'aria-label': rename ? 'Rename voicemail' : 'Delete voicemail', onsubmit: finish },
+    h('h2', {}, rename ? 'Rename voicemail' : 'Are you sure you want to delete this voicemail?'),
+    rename ? h('input', { type: 'text', id: 'title', maxlength: 40, value: v.title || '', placeholder: `${v.mine ? 'To' : 'From'} ${v.name}`, 'aria-label': 'Voicemail name' }) : h('p', {}, `${v.title || v.name}, ${when(v.at)}. It’s only deleted from your phone.`),
+    two(rename ? 'Save' : 'Delete', rename ? '' : '.danger'))];
+}
+
+function toggleMute() { quiet = !quiet; if (quiet) sound.liveClear(); save(); say(quiet ? 'Muted. Live talk is saved in your voice log. Emergencies still sound.' : 'Sound is on'); draw(); }
+
+function open(s) { sheet = s; sure = false; ask = null; checking = null; draw(); }
 let sure = false;
 function drawSheet() {
-  const box = $('sheet'), focus = document.activeElement?.id, typed = $('newname')?.value;
+  const box = $('sheet'), focus = document.activeElement?.id, typed = $('newname')?.value, typedTitle = $('title')?.value;
   const kids = [];
-  if (sheet && (started || ['install', 'paste'].includes(sheet))) {
+  if (sheet && me.name) {
     const [title, body] = sheetBody();
     kids.push(h('div.shade', { onclick: () => open(null) }), h('section.sheet', { role: 'dialog', 'aria-label': title }, h('header', {}, h('h2', {}, title), h('button.x', { id: 'close', 'aria-label': 'Close', onclick: () => open(null) }, icon('x'))), body));
   }
+  if (ask) kids.push(...drawAsk());
   if (toast) kids.push(h('div.toast', { role: 'status' }, h('span', {}, toast.text), toast.action && h('button', { onclick: () => { const run = toast.action.run; toast = null; run(); } }, toast.action.label)));
   const scroll = box.querySelector('.sheet')?.scrollTop;
   box.replaceChildren(...kids);
   if (scroll) box.querySelector('.sheet')?.scrollTo(0, scroll);
   if (typed && $('newname')) $('newname').value = typed;
+  if (typedTitle !== undefined && $('title')) $('title').value = typedTitle;
   if (focus && box.contains($(focus))) $(focus).focus({ preventScroll: true });
 }
 
 function sheetBody() {
   if (sheet.who) {
-    const f = friends().find((x) => x.id === sheet.who), b = blocked.has(sheet.who);
+    const known = friends().find((x) => x.id === sheet.who), f = known || inbox.find((v) => v.from === sheet.who) && { id: sheet.who, name: inbox.find((v) => v.from === sheet.who).name }, b = blocked.has(sheet.who);
     if (!f) return ['Friend', []];
-    return [f.name, [h('p', {}, b ? 'Blocked. You can’t hear each other.' : online(f.id) ? 'Online' : 'Away. A voicemail waits until they’re back.'),
-      !b && h('button.big', { id: 'vmto', onclick: () => record(f.id) }, icon('mic', 22), 'Leave a voicemail'),
-      h('button.line2', { onclick: () => { b ? blocked.delete(f.id) : blocked.add(f.id); save(); room?.sendBlocked(); sheet = null; say(b ? `${f.name} is unblocked` : `${f.name} is blocked`); draw(); } }, b ? 'Unblock' : 'Block')]];
+    const log = logWith(f);
+    return [f.name, [h('p', {}, b ? 'Blocked. You can’t hear each other.' : !known ? 'Not in this channel' : online(f.id) ? 'Online now' : 'Away. They’ll get your voicemail when they open the app.'),
+      known && !b && h('button.big', { id: 'vmto', onclick: () => record(f.id) }, icon('mic', 22), 'Record a voicemail'),
+      log.length ? h('div.log', {}, log.slice(0, 50).map(entry)) : !b && h('p.dim', {}, 'Your voicemails to each other show here. Play them anytime.'),
+      known && h('button.line2', { onclick: () => { b ? blocked.delete(f.id) : blocked.add(f.id); save(); room?.sendBlocked(); sheet = null; say(b ? `${f.name} is unblocked` : `${f.name} is blocked`); draw(); } }, b ? 'Unblock' : 'Block')]];
   }
   switch (sheet) {
     case 'paste': return ['Join with a link', [h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); joinLink($('newname').value); } },
@@ -616,29 +679,23 @@ function sheetBody() {
       installPrompt ? h('button.big', { onclick: async () => { const p = installPrompt; installPrompt = null; sheet = null; await p.prompt(); draw(); } }, 'Install') :
         h('ol', {}, (iPhone ? ['Open this page in Safari.', 'Tap the Share button, the square with an arrow. You may need to tap the three dots first.', 'Scroll down and tap Add to Home Screen, then Add.'] : ['Open this page in Chrome.', 'Tap the three dots at the top right.', 'Tap Add to Home screen or Install app.']).map((t) => h('li', {}, t))),
       h('p', {}, iPhone ? 'Then open it from the new icon and type your name there.' : 'Then open it from the new icon.')]];
-    case 'channels': return ['Channels', [
-      channels.map((c) => h('button.row' + (c.code === current ? '.on' : ''), { onclick: () => pick(c.code) }, h('span.face', {}, first(c.name)), h('div', {}, h('strong', {}, c.name), h('small', {}, c.code === current ? 'You’re here' : c.friends.length === 1 ? '1 friend' : `${c.friends.length} friends`)), c.code === current && icon('tick', 26))),
-      h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); const v = $('newname').value; if (v.trim()) create(v); } }, h('input', { type: 'text', id: 'newname', maxlength: 20, placeholder: 'New channel name', 'aria-label': 'New channel name' }), h('button.big', { type: 'submit' }, 'Make a channel')),
-      h('button.line2', { id: 'paste', onclick: () => open('paste') }, 'Join with a link'),
-      h('p', {}, 'You talk and listen in one channel at a time.')]];
+    case 'new': return ['Make a channel', [h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); const v = $('newname').value; if (v.trim()) create(v); } },
+      h('input', { type: 'text', id: 'newname', maxlength: 20, placeholder: 'Channel name', 'aria-label': 'Channel name' }), h('button.big', { type: 'submit' }, 'Make it'))]];
     case 'invite': { const qr = qrcode(0, 'M'); qr.addData(inviteLink()); qr.make(); const n = qr.getModuleCount();
       const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); let d = '';
       for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
       s.setAttribute('viewBox', `0 0 ${n} ${n}`); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'Invite QR code'); p.setAttribute('d', d); s.append(p);
       return [`Invite to ${channel().name}`, [h('p', {}, 'Only send this to people you trust. Anyone with the link can join and listen.'), h('div.qr', {}, s), h('button.big', { id: 'share', onclick: invite }, 'Send the link'), h('input', { type: 'text', id: 'link', readonly: true, value: inviteLink(), 'aria-label': 'Invite link', onfocus: (e) => e.target.select() })]]; }
     case 'signals': return ['Quick signals', [h('p', {}, `One tap sends it to everyone in ${channel().name}.`), h('div.two', {}, SIGNALS.map((t) => h('button.sig', { onclick: () => signal(t) }, t)))]];
-    case 'voicemail': return ['Voicemail', [inbox.length ? null : h('p', {}, 'Nothing yet. Tap a friend to leave them one.'),
-      inbox.slice(0, 30).map((v) => { const on = playing?.id === v.id, len = bytes(v.voice).length / 16;
-        return h('div.row' + (v.played ? '' : '.new'), {}, h('button.face', { id: 'p' + v.id, 'aria-label': on ? 'Stop' : `Play voicemail from ${v.name}`, onclick: () => play(v.id) }, icon(on ? 'pause' : 'play', 22)),
-          h('div', {}, h('strong', {}, v.name), h('small', {}, `${v.chName}, ${new Date(v.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}, ${clock(len)}`), on && h('div.progress', {}, h('i', { style: `width:${playing.at * 100}%` }))),
-          h('button.x', { 'aria-label': `Delete voicemail from ${v.name}`, onclick: async () => { if (on) sound.stopClip(); await remove('inbox', v.id); await loadInbox(); draw(); } }, icon('x', 20))); })]];
+    case 'log': return ['Voice log', [inbox.length ? h('div.log', {}, inbox.slice(0, 200).map(entry)) : h('p', {}, 'No voicemails yet. Tap a friend to send them one.')]];
     case 'settings': return ['Settings', [
-      h('button.switch', { id: 'quiet', role: 'switch', 'aria-checked': String(quiet), onclick: () => { quiet = !quiet; if (quiet) sound.liveClear(); save(); draw(); } }, h('span', {}, 'Quiet mode', h('small', {}, 'No sound. Live talk is saved as voicemail. Emergencies still sound.')), h('i')),
-      h('button.line2', { id: 'check', onclick: soundCheck }, 'Check my sound'),
+      h('form', { style: 'display:grid;gap:10px', onsubmit: (e) => { e.preventDefault(); setName($('newname').value); } }, h('label', { for: 'newname' }, h('strong', {}, 'Your name')),
+        h('input', { type: 'text', id: 'newname', maxlength: 20, value: me.name }), h('button.big', { type: 'submit', id: 'savename' }, 'Save name')),
+      started && inside && h('button.line2', { id: 'check', onclick: soundCheck }, 'Check my sound'),
       checking && h('p', { role: 'status', id: 'checked' }, h('strong', {}, checking.step), checking.facts && h('span', { style: 'display:block;color:#4A4C55' }, checking.facts)),
       !installed && h('button.line2', { onclick: () => open('install') }, 'Put it on my Home Screen'),
-      h('p', {}, `You’re ${me.name}. Keep this page open and the screen on while you talk.`),
-      h('button.line2.red', { onclick: () => { if (sure) leave(); else { sure = true; drawSheet(); } } }, sure ? `Tap again to leave ${channel().name}` : `Leave ${channel().name}`)]];
+      h('p', {}, 'Keep this page open and the screen on while you talk.'),
+      started && inside && h('button.line2.red', { onclick: () => { if (sure) leave(); else { sure = true; drawSheet(); } } }, sure ? `Tap again to leave ${channel().name}` : `Leave ${channel().name}`)]];
   }
   return ['', []];
 }
@@ -651,4 +708,10 @@ readInvite();
 draw();
 
 // The Android back button closes an open panel first.
-window.barkadaBack = () => { if (!sheet) return false; open(null); return true; };
+window.barkadaBack = () => {
+  if (sheet) { open(null); return true; }
+  if (mode() !== 'idle') return false;
+  inside = false;
+  draw();
+  return true;
+};
