@@ -21,6 +21,7 @@ export class Cleaner {
   /** 640 samples in, 640 cleaned samples out. */
   run(pcm) {
     const { m, at } = this, wide = new Float32Array(TAPS + 1920), out = new Int16Array(640);
+    let score = 0;
     const raw = new Float32Array(TAPS + 1920);
     raw.set(this.up);
     for (let i = 0; i < 640; i++) raw[TAPS + 3 * i] = pcm[i] * 3;
@@ -30,10 +31,11 @@ export class Cleaner {
     for (let f = 0; f < 4; f++) {
       const part = wide.subarray(TAPS + f * 480, TAPS + f * 480 + 480);
       m.HEAPF32.set(part, at >> 2);
-      m._rnnoise_process_frame(this.state, at, at);
+      score += m._rnnoise_process_frame(this.state, at, at) / 4;
       part.set(m.HEAPF32.subarray(at >> 2, (at >> 2) + 480));
     }
     this.down = wide.slice(1920);
+    this.score = score; // how sure it is that this is a voice, 0 to 1
     for (let i = 0; i < 640; i++) { let s = 0; for (let j = 0; j < TAPS; j++) s += wide[TAPS + 3 * i - j] * LOW[j]; out[i] = Math.max(-32768, Math.min(32767, s / GAIN)); }
     return out;
   }

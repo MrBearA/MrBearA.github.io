@@ -35,6 +35,18 @@ export function loudness(pcm) {
   return rms ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 50) / 38)) : 0;
 }
 
+/** Did somebody really say something? No for a quick tap, a click or silence. If in doubt it says yes, so no real talk gets lost. */
+export function hasVoice(voice) {
+  if (voice.length < 8000) return false; // under half a second
+  const pcm = decode(voice);
+  let n = 0;
+  for (let i = 0; i + 320 <= pcm.length; i += 320) {
+    n = loudness(pcm.subarray(i, i + 320)) > 0.05 ? n + 1 : 0;
+    if (n >= 5) return true; // a tenth of a second without a break: a short word does that, a click doesn't
+  }
+  return false;
+}
+
 export function bytes(x) {
   if (x instanceof Uint8Array) return x;
   if (x instanceof ArrayBuffer) return new Uint8Array(x);

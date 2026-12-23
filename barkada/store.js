@@ -20,5 +20,6 @@ export const remove = (name, id) => run(name, 'readwrite', (s) => s.delete(id));
 
 export const settings = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem('barkada.' + key)) ?? fallback; } catch { return fallback; } },
+  remove(key) { try { localStorage.removeItem('barkada.' + key); } catch { /* private mode */ } },
   set(key, value) { try { localStorage.setItem('barkada.' + key, JSON.stringify(value)); } catch { /* private mode */ } },
 };

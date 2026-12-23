@@ -29,10 +29,10 @@ class Speaker extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => {
       if (data === 'clear') this.clear();
       else if (data === 'end') this.ended = true;
-      else { if (this.ended && !this.size) this.playing = false; this.ended = false; this.queue.push(data); this.size += data.length; }
+      else { if (this.ended) { if (!this.size) this.playing = false; this.big = 0; } this.ended = false; this.big = Math.max(this.big, data.length); this.queue.push(data); this.size += data.length; }
     };
   }
-  clear() { this.queue = []; this.size = 0; this.i = 0; this.frac = 0; this.last = 0; this.playing = false; this.ended = false; }
+  clear() { this.big = 0; this.queue = []; this.size = 0; this.i = 0; this.frac = 0; this.last = 0; this.playing = false; this.ended = false; }
   pull() {
     if (!this.queue.length) return null;
     const v = this.queue[0][this.i++] / 32768;
@@ -41,7 +41,7 @@ class Speaker extends AudioWorkletProcessor {
     return v;
   }
   process(_, [output]) {
-    if (!this.playing && (this.size > RATE * 0.16 || (this.ended && this.size))) this.playing = true; // small cushion against stutter
+    if (!this.playing && (this.size > Math.max(RATE * 0.16, this.big * 1.5) || (this.ended && this.size))) this.playing = true; // small cushion against stutter. Weak signal messages are longer, so it waits for two
     const out = output[0];
     for (let k = 0; k < out.length; k++) {
       if (this.playing) {

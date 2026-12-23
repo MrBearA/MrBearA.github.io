@@ -63,13 +63,19 @@ export class Sound {
     }, 1200);
   }
 
-  live(pcm) { this.speaker?.port.postMessage(pcm); }
+  /** This phone is making sound, or just stopped. Hands-free must not hear that as a voice. */
+  get busy() { return !!this.clip || (this.ctx?.currentTime ?? 0) < this.until + 0.5; }
+  until = 0;
+  hold(seconds, after = 0) { this.until = Math.max(this.until, this.ctx.currentTime + after) + seconds; }
+
+  live(pcm) { if (this.speaker) this.hold(pcm.length / 16000, 0.4); this.speaker?.port.postMessage(pcm); }
   loud(v) { if (this.volume) this.volume.gain.value = v; }
   liveEnd() { this.speaker?.port.postMessage('end'); }
-  liveClear() { this.speaker?.port.postMessage('clear'); }
+  liveClear() { if (this.ctx) this.until = Math.min(this.until, this.ctx.currentTime + 0.3); this.speaker?.port.postMessage('clear'); }
 
   beep(hz, length = 0.12, times = 1) {
     if (!this.ctx) return;
+    this.until = Math.max(this.until, this.ctx.currentTime + times * (length + 0.08));
     for (let i = 0; i < times; i++) {
       const t = this.ctx.currentTime + i * (length + 0.08), o = this.ctx.createOscillator(), g = this.ctx.createGain();
       o.frequency.value = hz;
@@ -92,7 +98,7 @@ export class Sound {
     node.buffer = buffer;
     node.connect(this.ctx.destination);
     const timer = setInterval(() => onTime(Math.min(1, (this.ctx.currentTime - begin) / buffer.duration)), 100);
-    const clip = (this.clip = { node, end: () => { clearInterval(timer); if (this.clip === clip) this.clip = null; onTime(null); } });
+    const clip = (this.clip = { node, end: () => { clearInterval(timer); if (this.clip === clip) this.clip = null; this.until = Math.max(this.until, this.ctx.currentTime); onTime(null); } });
     node.onended = clip.end;
     node.start();
   }
@@ -101,6 +107,7 @@ export class Sound {
   fx(voice) {
     if (!this.ctx) return;
     const pcm = decode(voice), buffer = this.ctx.createBuffer(1, Math.max(1, pcm.length), 16000), data = buffer.getChannelData(0), node = this.ctx.createBufferSource();
+    this.until = Math.max(this.until, this.ctx.currentTime + buffer.duration);
     for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 32768;
     node.buffer = buffer;
     node.connect(this.ctx.destination);
@@ -113,5 +120,6 @@ export class Sound {
     c.node.onended = null;
     c.node.stop();
     c.end();
+    this.until = Math.max(this.until, this.ctx.currentTime);
   }
 }
